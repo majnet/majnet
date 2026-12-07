@@ -6,7 +6,7 @@ import {
 } from 'lucide-react'
 import {
   send, urls, useApps, useAppContainers, useAppInfo, useAppLogs, useAppSecrets, useDeployProgress, useEvents, useImports,
-  useManifest, useNodeMetrics, useProjects, useReleases, useReleaseConfig, useReleaseDraft, useServiceReleases, useWhoami,
+  useManifest, useNodeMetrics, useNodes, useProjects, useReleases, useReleaseConfig, useReleaseDraft, useServiceReleases, useWhoami,
   type AppInfo, type Autorelease, type ManifestFile, type ReleaseConfig,
 } from './api'
 import { useApiMutation } from './mutations'
@@ -236,6 +236,10 @@ export function AppDetail() {
 export function AppOverview() {
   const { org, app, a, project, isAdmin, classes, env, containersFor, versionFor } = useAppView()
   const manifest = useManifest(org, app)
+  // Placement is static (production → prod node, the rest → private), so the
+  // node's public IP is the IP an upstream's allow list must name.
+  const role = env === 'production' ? 'prod' : 'private'
+  const egress = useNodes().data?.find((n) => n.role === role)?.public_endpoint.replace(/:\d+$/, '') || null
   const [logsOpen, setLogsOpen] = useState(false)
   const act = useApiMutation({ invalidate: [['events']] })
   const adminerUrl =
@@ -251,6 +255,7 @@ export function AppOverview() {
           containers={containersFor(env)}
           version={versionFor(env)}
           domains={envHosts(manifest.data, env, app, project)}
+          egress={egress}
           adminerUrl={env === 'production' ? adminerUrl : null}
           onLogs={() => setLogsOpen(true)}
           restart={() => act.mutate(() => send(urls.restart(org, env, app)))} busy={act.isPending}
@@ -416,11 +421,11 @@ function SectionHead({ title, hint }: { title: string; hint?: string }) {
 
 // ── the environment section, scoped to the selected class ─────────────────────
 function EnvironmentZone({
-  app, env, org, isAdmin, containers, version, domains, adminerUrl, onLogs, restart, busy,
+  app, env, org, isAdmin, containers, version, domains, egress, adminerUrl, onLogs, restart, busy,
 }: {
   app: string; env: string; org: string; isAdmin: boolean
   containers: { name: string; image: string; state: string; cpu_pct: number; mem_used: number; mem_limit: number }[]
-  version: string | null; domains: string[]; adminerUrl: string | null
+  version: string | null; domains: string[]; egress: string | null; adminerUrl: string | null
   onLogs: () => void; restart: () => void; busy: boolean
 }) {
   const running = containers.length > 0
@@ -458,6 +463,11 @@ function EnvironmentZone({
             <div className="ml-auto flex flex-col items-end gap-2">
               <StatusBadge tone="success" dot>deployed · healthy</StatusBadge>
               {domains.map((d) => <ExtLink key={d} to={d} className="font-mono text-xs" />)}
+              {egress && (
+                <span className="text-xs text-muted-foreground" title="Public IP this environment calls out from — add it to an upstream's IP allow list">
+                  outbound IP <span className="select-all font-mono text-foreground">{egress}</span>
+                </span>
+              )}
             </div>
           </div>
           <div className="mt-4 flex flex-wrap gap-2">

@@ -17,6 +17,7 @@ clap.workspace = true
 clap_complete.workspace = true
 futures-util.workspace = true
 libc.workspace = true
+majnet-common = { path = "../common" }
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

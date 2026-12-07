@@ -91,7 +91,7 @@ org — either resolves.
 | `majnet metrics [--node N]` | Live CPU / memory / **disk** / container counts. With one node, also per-container detail. |
 | `majnet projects` | The project registry. |
 | `majnet apps [project]` | Apps in a project: declared classes, image, database, host. |
-| `majnet app [project] [app]` | One app in full: image, classes, build info per environment, containers per environment. |
+| `majnet app [project] [app]` | One app in full: image, classes, build info per environment, containers per environment, and `egress` — the public IP each class calls out from (for an upstream's IP allow list). |
 | `majnet ps [project] [app] -c CLASS` | Containers backing one app in one environment. |
 | `majnet logs [project] [app] -c CLASS [-n 300] [--follow]` | Container logs. `--follow` polls. |
 | `majnet info [project] [app]` | What each environment reported at its `/info` endpoint (build metadata). |
