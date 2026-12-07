@@ -472,10 +472,21 @@ pub async fn app_detail(app: &App, project: Option<&str>, name: Option<&str>) ->
         }
     }
 
+    // The public IP each class leaves the node from — what an upstream's IP
+    // allow list (an API token, a firewall) must name. Placement is static, so
+    // it is the class's node's public endpoint.
+    let nodes = app
+        .client
+        .get_value(Api::Bot, "/api/nodes")
+        .await
+        .unwrap_or(Value::Null);
+    let egress = egress_ips(&classes, &rows(&nodes));
+
     let value = json!({
         "app": summary,
         "build_info": info,
         "containers": Value::Object(containers.clone()),
+        "egress": egress,
     });
     emit(app.format, &value, |_| {
         println!("{name}  ({org})");
@@ -489,6 +500,9 @@ pub async fn app_detail(app: &App, project: Option<&str>, name: Option<&str>) ->
         }
         if !cell(&summary, "repo").is_empty() {
             println!("repo      {}", cell(&summary, "repo"));
+        }
+        for (class, ip) in egress.as_object().into_iter().flatten() {
+            println!("egress    {class} {}", ip.as_str().unwrap_or("unknown"));
         }
 
         let builds = rows(&info);
@@ -520,6 +534,27 @@ pub async fn app_detail(app: &App, project: Option<&str>, name: Option<&str>) ->
             container_table(value).print();
         }
     })
+}
+
+/// `{class: public IPv4}` from each class's node in `nodes.yaml`. A class with
+/// no known node or endpoint maps to null, so it shows as unknown, not missing.
+// ponytail: the WireGuard endpoint host doubles as the egress IP — true while
+// each node has one public IPv4; add an explicit `egress_ip` to nodes.yaml if not.
+fn egress_ips(classes: &[String], nodes: &[Value]) -> Value {
+    let mut out = serde_json::Map::new();
+    for class in classes {
+        let ip = serde_json::from_value::<majnet_common::EnvClass>(json!(class))
+            .ok()
+            .and_then(|c| nodes.iter().find(|n| cell(n, "role") == c.node_role()))
+            .map(|n| cell(n, "public_endpoint"))
+            .map(|ep| {
+                ep.rsplit_once(':')
+                    .map_or(ep.clone(), |(h, _)| h.to_string())
+            })
+            .filter(|ip| !ip.is_empty());
+        out.insert(class.clone(), ip.map_or(Value::Null, Value::String));
+    }
+    Value::Object(out)
 }
 
 pub async fn ps(app: &App, args: &TargetArgs) -> Result<()> {
@@ -810,6 +845,19 @@ mod tests {
 
     /// An unreachable node must carry its error into the table, not vanish
     /// behind a blank row.
+    #[test]
+    fn egress_follows_static_placement() {
+        let nodes = vec![
+            json!({"role": "prod", "public_endpoint": "159.195.57.251:51820"}),
+            json!({"role": "private", "public_endpoint": ""}),
+        ];
+        let classes = ["production", "testing", "bogus"].map(String::from);
+        assert_eq!(
+            egress_ips(&classes, &nodes),
+            json!({"production": "159.195.57.251", "testing": null, "bogus": null})
+        );
+    }
+
     #[test]
     fn an_unreachable_node_keeps_its_error() {
         let nodes = vec![json!({"name": "prod", "role": "prod", "reachable": false,

@@ -1122,6 +1122,7 @@ dependencies = [
  "clap_complete",
  "futures-util",
  "libc",
+ "majnet-common",
  "reqwest",
  "serde",
  "serde_json",
