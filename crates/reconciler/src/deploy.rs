@@ -231,6 +231,20 @@ pub async fn converge_app(
             .filter_map(container_name)
             .all(|n| desired_set.contains(n.as_str()));
     if in_sync {
+        // A node reboot empties the secrets tmpfs, and Docker's restart policy
+        // brings the same container back with an empty `/run/secrets` — the
+        // config hash still matches, so nothing would ever redeliver. Probe one
+        // secret file; if it is gone, redeliver and bounce the app so it rereads.
+        if let Some(secrets) = secrets.filter(|s| !s.is_empty()) {
+            if !ctx.dry_run && secrets_missing(ctx, &desired[0], secrets).await {
+                let dir = crate::secrets::host_dir(ctx.project, &manifest.name, ctx.class);
+                crate::secrets::deliver(ctx.docker, &dir, secrets)
+                    .await
+                    .context("redelivering secrets")?;
+                restart_app(ctx, &manifest.name).await?;
+                return Ok("secrets redelivered after node restart".into());
+            }
+        }
         return Ok("in sync".into());
     }
     if ctx.dry_run {
@@ -429,6 +443,33 @@ pub async fn converge_app(
         &config_hash[..8],
         if replicas == 1 { "" } else { "s" }
     ))
+}
+
+/// True when the container's `/run/secrets` lacks a file it should hold. A HEAD
+/// on the archive endpoint works on images with no shell. Only a 404 counts:
+/// any other error is left for the next pass rather than bouncing the app.
+async fn secrets_missing(
+    ctx: &DeployCtx<'_>,
+    container: &str,
+    secrets: &BTreeMap<String, String>,
+) -> bool {
+    let Some(key) = secrets.keys().next() else {
+        return false;
+    };
+    matches!(
+        ctx.docker
+            .get_container_archive_info(
+                container,
+                Some(qp::ContainerArchiveInfoOptions {
+                    path: format!("/run/secrets/{key}"),
+                }),
+            )
+            .await,
+        Err(bollard::errors::Error::DockerResponseServerError {
+            status_code: 404,
+            ..
+        })
+    )
 }
 
 /// Restart all running containers of one app (the §16 escape hatch —

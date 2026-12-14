@@ -927,10 +927,18 @@ async fn do_restart(
         .by_role(class.node_role())
         .context("no node for class")?;
     let docker = state.nodes(&nodes).client_for(node).await?;
+    // Callers address projects by org (like `exec`); container labels carry
+    // the project *name*, so map it or the lookup finds nothing.
+    let project_name = platform
+        .files
+        .get("projects.yaml")
+        .and_then(|b| majnet_common::platform::ProjectsFile::parse(b).ok())
+        .and_then(|pf| pf.projects.into_iter().find(|p| p.org == project))
+        .map_or_else(|| project.to_string(), |p| p.name);
 
     let ctx = crate::deploy::DeployCtx {
         docker: &docker,
-        project,
+        project: &project_name,
         class,
         commit: "imperative",
         dry_run: false,
@@ -947,7 +955,7 @@ async fn do_restart(
 
     state.store.record(
         "imperative",
-        project,
+        &project_name,
         &node.name,
         &format!("restart {app}"),
         &format!("by {actor}"),
