@@ -191,10 +191,8 @@ pub struct ContainerMetric {
     pub mem_limit: u64,
 }
 
-/// Metrics for every node in `nodes.yaml`. Each node is probed with a short
-/// timeout so an unreachable node (e.g. the parked private one) is reported as
-/// such rather than hanging the whole response.
-pub async fn gather(state: &AppState) -> Result<Vec<NodeMetrics>> {
+/// `nodes.yaml` from the platform repo snapshot.
+pub async fn platform_nodes(state: &AppState) -> Result<NodesFile> {
     let platform = crate::snapshot::fetch(
         &state.http,
         &state.config,
@@ -204,7 +202,14 @@ pub async fn gather(state: &AppState) -> Result<Vec<NodeMetrics>> {
     )
     .await?
     .context("platform snapshot unavailable")?;
-    let nodes = NodesFile::parse(platform.files.get("nodes.yaml").context("no nodes.yaml")?)?;
+    NodesFile::parse(platform.files.get("nodes.yaml").context("no nodes.yaml")?)
+}
+
+/// Metrics for every node in `nodes.yaml`. Each node is probed with a short
+/// timeout so an unreachable node (e.g. the parked private one) is reported as
+/// such rather than hanging the whole response.
+pub async fn gather(state: &AppState) -> Result<Vec<NodeMetrics>> {
+    let nodes = platform_nodes(state).await?;
 
     let mut out = Vec::new();
     for node in &nodes.nodes {
@@ -421,6 +426,23 @@ async fn sweep_helpers(docker: &bollard::Docker) {
 }
 
 async fn host_probe_inner(docker: &bollard::Docker) -> Option<HostProbe> {
+    // `---`-separated sections: meminfo, two /proc/stat samples a second
+    // apart, the filesystem, then the backup status files. `df -k` (not `-h`)
+    // so the numbers parse exactly, and `/` because that overlay is backed by
+    // Docker's data-root filesystem.
+    let script = "grep -E '^MemTotal|^MemAvailable' /proc/meminfo; echo ---; \
+                  grep '^cpu ' /proc/stat; sleep 1; grep '^cpu ' /proc/stat; echo ---; \
+                  df -k /; echo ---; \
+                  stat -c %Y /backup/last-success.json 2>/dev/null; \
+                  cat /backup/last-success.json 2>/dev/null; echo; echo ---; \
+                  stat -c %Y /backup/last-failure 2>/dev/null; true";
+    parse_proc(&run_helper(docker, script, "metrics").await?)
+}
+
+/// Run `script` in a throwaway busybox container on a node, with the backup
+/// status dir mounted read-only at `/backup`, and return its stdout. `None`
+/// if the helper could not be created or started.
+pub async fn run_helper(docker: &bollard::Docker, script: &str, label: &str) -> Option<String> {
     use bollard::query_parameters as qp;
     if docker
         .inspect_image(crate::secrets::HELPER_IMAGE)
@@ -443,23 +465,13 @@ async fn host_probe_inner(docker: &bollard::Docker) -> Option<HostProbe> {
         })
         .await;
     }
-    // `---`-separated sections: meminfo, two /proc/stat samples a second
-    // apart, the filesystem, then the backup status files. `df -k` (not `-h`)
-    // so the numbers parse exactly, and `/` because that overlay is backed by
-    // Docker's data-root filesystem.
-    let script = "grep -E '^MemTotal|^MemAvailable' /proc/meminfo; echo ---; \
-                  grep '^cpu ' /proc/stat; sleep 1; grep '^cpu ' /proc/stat; echo ---; \
-                  df -k /; echo ---; \
-                  stat -c %Y /backup/last-success.json 2>/dev/null; \
-                  cat /backup/last-success.json 2>/dev/null; echo; echo ---; \
-                  stat -c %Y /backup/last-failure 2>/dev/null; true";
     let helper = docker
         .create_container(
             None::<qp::CreateContainerOptions>,
             bollard::models::ContainerCreateBody {
                 image: Some(crate::secrets::HELPER_IMAGE.into()),
                 cmd: Some(vec!["sh".into(), "-c".into(), script.into()]),
-                labels: Some([("majnet.helper".to_string(), "metrics".to_string())].into()),
+                labels: Some([("majnet.helper".to_string(), label.to_string())].into()),
                 // Docker removes the container on exit even if the explicit
                 // remove below is skipped (outer timeout cancels this future).
                 host_config: Some(bollard::models::HostConfig {
@@ -509,7 +521,7 @@ async fn host_probe_inner(docker: &bollard::Docker) -> Option<HostProbe> {
         )
         .await;
 
-    parse_proc(&out.ok()?)
+    out.ok()
 }
 
 /// Where `majnet-backup` leaves its status files on each node.

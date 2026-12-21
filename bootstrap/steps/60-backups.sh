@@ -59,6 +59,13 @@ restic backup "$DUMP_DIR" /etc/majnet /var/lib/majnet-* \
   --tag majnet --host "$(hostname)" --json | tail -n1 > "$STATUS_DIR/summary.tmp"
 restic forget --tag majnet --host "$(hostname)" --keep-daily 14 --keep-weekly 8 --keep-monthly 6 --prune
 mv "$STATUS_DIR/summary.tmp" "$STATUS_DIR/last-success.json"
+# The full snapshot list + repo size, for the dashboard Backups tab. Written
+# here because only the node holds the repo credentials; the reconciler just
+# reads the files.
+restic snapshots --json --tag majnet --host "$(hostname)" > "$STATUS_DIR/snapshots.tmp"
+mv "$STATUS_DIR/snapshots.tmp" "$STATUS_DIR/snapshots.json"
+restic stats --json --mode raw-data > "$STATUS_DIR/stats.tmp"
+mv "$STATUS_DIR/stats.tmp" "$STATUS_DIR/stats.json"
 EOF
 
 install_stdin /etc/systemd/system/majnet-backup.service 0644 <<'EOF'

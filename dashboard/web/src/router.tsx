@@ -10,6 +10,7 @@ import { AllReleases, AllDeploys } from './fleet'
 import { Settings } from './settings'
 import { ControlPlane } from './controlPlane'
 import { Terminal } from './terminal'
+import { Backups } from './backups'
 
 const rootRoute = createRootRoute({ component: Shell })
 
@@ -22,6 +23,7 @@ const settingsRoute = createRoute({ getParentRoute: () => rootRoute, path: '/set
 const nodesRoute = createRoute({ getParentRoute: () => rootRoute, path: '/nodes', component: Nodes })
 const releasesRoute = createRoute({ getParentRoute: () => rootRoute, path: '/releases', component: AllReleases })
 const allDeploysRoute = createRoute({ getParentRoute: () => rootRoute, path: '/deploys', component: AllDeploys })
+const backupsRoute = createRoute({ getParentRoute: () => rootRoute, path: '/backups', component: Backups })
 const controlPlaneRoute = createRoute({ getParentRoute: () => rootRoute, path: '/control-plane', component: ControlPlane })
 interface TermSearch { mode?: string; node?: string; project?: string; app?: string; class?: string }
 const terminalRoute = createRoute({
@@ -64,7 +66,7 @@ const appDeploysRoute = createRoute({ getParentRoute: () => appRoute, path: 'dep
 const appRouteTree = appRoute.addChildren([appOverviewRoute, appConfigRoute, appObsRoute, appReleasesRoute, appDeploysRoute])
 
 const routeTree = rootRoute.addChildren([
-  indexRoute, projectsRoute, newProjectRoute, activityRoute, settingsRoute, nodesRoute, controlPlaneRoute, terminalRoute,
+  indexRoute, projectsRoute, newProjectRoute, activityRoute, settingsRoute, nodesRoute, controlPlaneRoute, backupsRoute, terminalRoute,
   releasesRoute, allDeploysRoute,
   projectRouteTree, newAppRoute, newServiceRoute, membersRoute, deploysRoute, appRouteTree,
 ])

@@ -255,6 +255,7 @@ export const urls = {
   importRetry: (org: string, app: string) => `${BOT}/imports/${encodeURIComponent(org)}/${encodeURIComponent(app)}/retry`,
   nodes: `${BOT}/nodes`,
   metrics: `${RECON}/metrics`,
+  backups: `${RECON}/backups`,
   metricsHistory: (range: number, node?: string) =>
     `${RECON}/metrics/history?range=${range}${node ? `&node=${encodeURIComponent(node)}` : ''}`,
   alertSettings: `${RECON}/settings/alerts`,
@@ -409,6 +410,24 @@ export function terminalWsUrl(params: Record<string, string | undefined>): strin
   return `${proto}://${location.host}/api/recon/api/terminal?${qs.toString()}`
 }
 
+// Backups tab: each node's restic snapshot list as of its last nightly run
+// (written by the node, read by the reconciler — it never holds repo creds).
+export interface BackupSnapshot {
+  id: string; short_id: string; time: string; hostname: string; paths: string[]; tags?: string[]
+  // restic ≥ 0.17. Absent on older snapshots.
+  summary?: {
+    backup_start: string; backup_end: string
+    data_added: number; data_added_packed?: number
+    total_files_processed: number; total_bytes_processed: number
+  }
+}
+export interface NodeBackups {
+  node: string; reachable: boolean; error: string | null
+  snapshots: BackupSnapshot[]
+  stats: { total_size: number; snapshots_count?: number } | null
+}
+export const useBackups = () =>
+  useQuery({ queryKey: ['backups'], queryFn: () => getJSON<NodeBackups[]>(urls.backups), refetchInterval: 60000 })
 export const useTerminalSessions = () =>
   useQuery({ queryKey: ['terminal-sessions'], queryFn: () => getJSON<TerminalSession[]>(urls.terminalSessions), refetchInterval: 20000 })
 export const useControlPlane = () =>
