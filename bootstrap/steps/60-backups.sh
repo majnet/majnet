@@ -1,8 +1,8 @@
 # 60-backups — nightly DB dumps → restic → offsite (design doc §15).
 # Needs /etc/majnet/restic.env with RESTIC_REPOSITORY, RESTIC_PASSWORD and
-# any backend creds. Optional BACKUP_PING_URL: a healthchecks.io-style URL,
-# pinged on success and at <url>/fail on failure (a dead-man switch: no ping =
-# alert). Skipped entirely when the file is absent.
+# any backend creds. Optional BACKUP_DISCORD_WEBHOOK: a failed run posts there
+# (the same webhook the reconciler alerts to; a node that is down is already
+# alerted by the reconciler). Skipped entirely when the file is absent.
 
 if [[ ! -f /etc/majnet/restic.env ]]; then
   warn "no /etc/majnet/restic.env — skipping backup setup (phase-5 wiring)"
@@ -15,8 +15,13 @@ install_stdin /usr/local/bin/majnet-backup 0755 <<'EOF'
 set -euo pipefail
 shopt -s nullglob
 source /etc/majnet/restic.env
-ping() { [[ -z "${BACKUP_PING_URL:-}" ]] || curl -fsS -m 10 --retry 3 "$BACKUP_PING_URL$1" >/dev/null || true; }
-trap 'ping /fail' ERR
+alert() {
+  [[ -n "${BACKUP_DISCORD_WEBHOOK:-}" ]] || return 0
+  curl -fsS -m 10 --retry 3 -H 'Content-Type: application/json' \
+    -d "{\"content\":\"🔴 Backup failed on **$(hostname)** — \`journalctl -u majnet-backup\`\"}" \
+    "$BACKUP_DISCORD_WEBHOOK" >/dev/null || true
+}
+trap alert ERR
 restic cat config &>/dev/null || restic init
 DUMP_DIR=/var/backups/majnet
 mkdir -p "$DUMP_DIR"
@@ -48,7 +53,6 @@ restic backup "$DUMP_DIR" /etc/majnet /var/lib/majnet-* \
   --exclude '/var/lib/docker/volumes/*-loki-*/_data' --exclude '/var/lib/docker/volumes/*-tempo-*/_data' \
   --tag majnet --host "$(hostname)"
 restic forget --tag majnet --host "$(hostname)" --keep-daily 14 --keep-weekly 8 --keep-monthly 6 --prune
-ping ""
 EOF
 
 install_stdin /etc/systemd/system/majnet-backup.service 0644 <<'EOF'
