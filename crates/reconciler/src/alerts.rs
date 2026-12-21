@@ -93,6 +93,18 @@ async fn tick(state: &AppState) -> anyhow::Result<()> {
                 ),
             );
         }
+        // No successful backup for a day. The node posts its own failures to
+        // Discord; this catches what it cannot report — a timer that never
+        // fires, a node that never had backups set up. `disk_total > 0` proves
+        // the host probe (which also reads the backup files) actually ran.
+        if n.disk_total > 0 {
+            if let Some(msg) = backup_stale(&n.backup, now_unix()) {
+                current.insert(
+                    format!("node:{}:backup", n.name),
+                    format!("Node **{}** {msg}", n.name),
+                );
+            }
+        }
         // A container stuck restarting. Every other check here watches a
         // *resource*, which only catches a crash loop once it has already
         // damaged something: Tempo was OOM-killed 1023 times in 24 h — about
@@ -307,4 +319,51 @@ pub async fn send_test(state: &AppState) -> anyhow::Result<()> {
         .await?
         .error_for_status()?;
     Ok(())
+}
+
+/// A nightly backup runs at ~03:30; 26 h leaves room for its random delay and
+/// one slow run before a missed night alerts.
+const BACKUP_MAX_AGE_SECS: i64 = 26 * 3600;
+
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// The alert text when a node's last successful backup is too old, else None.
+fn backup_stale(b: &crate::metrics::BackupStatus, now: i64) -> Option<String> {
+    if b.last_success == 0 {
+        return Some(
+            "has never completed a backup (bootstrap step 60 + `/etc/majnet/restic.env`)".into(),
+        );
+    }
+    let age = now - b.last_success;
+    (age > BACKUP_MAX_AGE_SECS).then(|| {
+        format!(
+            "has had no successful backup for {} h — `journalctl -u majnet-backup`",
+            age / 3600
+        )
+    })
+}
+
+#[cfg(test)]
+mod backup_tests {
+    use super::*;
+    use crate::metrics::BackupStatus;
+
+    #[test]
+    fn backup_staleness() {
+        let at = |last_success| BackupStatus {
+            last_success,
+            ..Default::default()
+        };
+        let now = 1_766_300_000;
+        assert!(backup_stale(&at(0), now).unwrap().contains("never"));
+        assert_eq!(backup_stale(&at(now - 3600), now), None);
+        assert!(backup_stale(&at(now - 30 * 3600), now)
+            .unwrap()
+            .contains("30 h"));
+    }
 }

@@ -21,7 +21,12 @@ alert() {
     -d "{\"content\":\"🔴 Backup failed on **$(hostname)** — \`journalctl -u majnet-backup\`\"}" \
     "$BACKUP_DISCORD_WEBHOOK" >/dev/null || true
 }
-trap alert ERR
+# Status for the reconciler's host probe (dashboard + stale-backup alert):
+# last-success.json is restic's JSON summary, last-failure is a timestamp
+# marker; the probe reads each file's mtime.
+STATUS_DIR=/var/lib/majnet-backup
+mkdir -p "$STATUS_DIR"
+trap 'touch "$STATUS_DIR/last-failure"; alert' ERR
 restic cat config &>/dev/null || restic init
 DUMP_DIR=/var/backups/majnet
 mkdir -p "$DUMP_DIR"
@@ -51,8 +56,9 @@ fi
 restic backup "$DUMP_DIR" /etc/majnet /var/lib/majnet-* \
   /var/lib/docker/volumes/majnet-*/_data /var/lib/docker/volumes/proj-*-ts-state/_data \
   --exclude '/var/lib/docker/volumes/*-loki-*/_data' --exclude '/var/lib/docker/volumes/*-tempo-*/_data' \
-  --tag majnet --host "$(hostname)"
+  --tag majnet --host "$(hostname)" --json | tail -n1 > "$STATUS_DIR/summary.tmp"
 restic forget --tag majnet --host "$(hostname)" --keep-daily 14 --keep-weekly 8 --keep-monthly 6 --prune
+mv "$STATUS_DIR/summary.tmp" "$STATUS_DIR/last-success.json"
 EOF
 
 install_stdin /etc/systemd/system/majnet-backup.service 0644 <<'EOF'

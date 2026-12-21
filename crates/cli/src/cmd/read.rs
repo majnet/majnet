@@ -327,6 +327,7 @@ fn node_table(nodes: &[Value]) -> Table {
         "memory",
         "disk",
         "containers",
+        "backup",
     ])
     .empty_note("(no nodes reporting)");
     for n in nodes {
@@ -367,6 +368,7 @@ fn node_table(nodes: &[Value]) -> Table {
             } else {
                 String::new()
             },
+            backup_cell(n, reachable, now_unix()),
         ]);
     }
     table
@@ -397,6 +399,38 @@ fn disk_cell(n: &Value, reachable: bool) -> String {
         _ => "",
     };
     format!("{} / {} ({pct:.0}%){flag}", bytes(used), bytes(total))
+}
+
+fn now_unix() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+/// The node's last-backup cell: `5h ago`, flagged `!!` past the reconciler's
+/// 26 h alert and when the last run failed. Empty when the probe did not run
+/// (same `disk_total` tell as [`disk_cell`]) or the reconciler predates it.
+fn backup_cell(n: &Value, reachable: bool, now: f64) -> String {
+    let Some(b) = n.get("backup") else {
+        return String::new();
+    };
+    if !reachable || number(n, "disk_total") <= 0.0 {
+        return String::new();
+    }
+    let ok = number(b, "last_success");
+    let failed = number(b, "last_failure");
+    if ok <= 0.0 {
+        return "never !!".into();
+    }
+    let hours = ((now - ok) / 3600.0).max(0.0);
+    let mut out = format!("{hours:.0}h ago");
+    if failed > ok {
+        out.push_str(" (last run FAILED) !!");
+    } else if hours > 26.0 {
+        out.push_str(" !!");
+    }
+    out
 }
 
 // ── projects and apps ────────────────────────────────────────────────────────
@@ -863,5 +897,29 @@ mod tests {
         let nodes = vec![json!({"name": "prod", "role": "prod", "reachable": false,
                                 "error": "connection refused"})];
         assert_eq!(node_table(&nodes).len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod backup_cell_tests {
+    use super::backup_cell;
+    use serde_json::json;
+
+    #[test]
+    fn renders_age_and_flags() {
+        let now = 1_000_000.0;
+        let node = |ok: f64, failed: f64| json!({"disk_total": 1, "backup": {"last_success": ok, "last_failure": failed}});
+        assert_eq!(
+            backup_cell(&node(now - 5.0 * 3600.0, 0.0), true, now),
+            "5h ago"
+        );
+        assert_eq!(
+            backup_cell(&node(now - 30.0 * 3600.0, 0.0), true, now),
+            "30h ago !!"
+        );
+        assert!(backup_cell(&node(now - 7200.0, now - 60.0), true, now).contains("FAILED"));
+        assert_eq!(backup_cell(&node(0.0, 0.0), true, now), "never !!");
+        // An older reconciler sends no `backup` key: say nothing.
+        assert_eq!(backup_cell(&json!({"disk_total": 1}), true, now), "");
     }
 }

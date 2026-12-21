@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, Outlet, useNavigate, useParams } from '@tanstack/react-router'
 import { ChevronRight, Plus, Loader2, CheckCircle2, Circle, AlertCircle, MoreVertical, Boxes, Rocket, Trash2, Archive, GitPullRequest, RefreshCw, PenLine, TerminalSquare, FolderGit2, Activity as ActivityIcon } from 'lucide-react'
-import { send, urls, useApps, useAppInfo, useArchivedApps, useBotEvents, useContainerHistory, useDeploys, useEvents, useImports, useMetricsHistory, useNodeMetrics, useNodes, useProjects, useWhoami, parseAt, IMPORT_STEPS, RELEASE_STAGES, DEPLOY_STAGES, type ImportStatus, type ReleaseProgress, type DeployProgress, type Event, type AppSummary } from './api'
+import { send, urls, useApps, useAppInfo, useArchivedApps, useBotEvents, useContainerHistory, useDeploys, useEvents, useImports, useMetricsHistory, useNodeMetrics, useNodes, useProjects, useWhoami, parseAt, IMPORT_STEPS, RELEASE_STAGES, DEPLOY_STAGES, type ImportStatus, type ReleaseProgress, type DeployProgress, type Event, type AppSummary, type BackupStatus } from './api'
 import { useApiMutation } from './mutations'
 import { ProjectObservability } from './observability'
 import { Button } from '@/components/ui/button'
@@ -626,6 +626,7 @@ export function Nodes() {
                         : '—'} />
                       <Stat label="Image disk" value={gb(mm.disk_images)} />
                       <Stat label="Containers" value={`${mm.containers_running}/${mm.containers}`} />
+                      {mm.backup && mm.disk_total > 0 && <Stat label="Last backup" value={backupLine(mm.backup)} />}
                       <Stat label="Docker" value={mm.server_version} />
                       <Stat label="OS" value={mm.os} />
                     </div>
@@ -743,6 +744,15 @@ export function classify(e: Event): { kind: EvKind; tone: EvTone; Icon: React.Co
       return { kind: 'config', tone: 'info', Icon: Archive, line: <><b>{e.result}</b> unarchived</>, detail }
   }
   return { kind: 'config', tone: 'mut', Icon: Circle, line: <>{e.action}{e.result ? <> — {e.result}</> : null}</>, detail }
+}
+
+// Mirrors the reconciler's 26 h stale-backup alert.
+function backupLine(b: BackupStatus): string {
+  if (!b.last_success) return '⚠ never'
+  const when = relTime(new Date(b.last_success * 1000).toISOString())
+  if (b.last_failure > b.last_success) return `⚠ last run failed · ok ${when}`
+  const stale = Date.now() / 1000 - b.last_success > 26 * 3600
+  return `${stale ? '⚠ ' : ''}${when} · +${mb(b.added)} · ${b.snapshot.slice(0, 8)}`
 }
 
 export function relTime(at: string): string {
