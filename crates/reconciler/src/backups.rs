@@ -2,8 +2,8 @@
 //! repository size, for the dashboard Backups tab.
 //!
 //! Credential isolation: the reconciler never holds the R2/restic credentials.
-//! `majnet-backup` (bootstrap step 60) writes `snapshots.json` and `stats.json`
-//! into `/var/lib/majnet-backup` after each nightly run, using the node's own
+//! `majnet-backup` (bootstrap step 60) writes `snapshots.json`, `stats.json`
+//! and `retention.json` (a `forget --dry-run`) into `/var/lib/majnet-backup` after each nightly run, using the node's own
 //! credentials; this reads those files through the same throwaway helper
 //! container as the metrics host probe. The list is therefore as of the last
 //! run, after retention pruned it.
@@ -26,8 +26,9 @@ pub struct NodeBackups {
     pub node: String,
     pub reachable: bool,
     pub error: Option<String>,
-    /// `restic snapshots --json`, verbatim (oldest first). Empty when the
-    /// node never completed a backup.
+    /// `restic snapshots --json` (oldest first), each with an added `keep`:
+    /// why retention keeps it (`latest`, `daily`, `weekly`, `monthly`). Empty
+    /// when the node never completed a backup.
     pub snapshots: Value,
     /// `restic stats --json --mode raw-data` (`total_size` = bytes stored in
     /// the repo after dedup + compression). `null` when not written yet.
@@ -35,7 +36,8 @@ pub struct NodeBackups {
 }
 
 const SCRIPT: &str = "cat /backup/snapshots.json 2>/dev/null; echo; echo ---; \
-                      cat /backup/stats.json 2>/dev/null; true";
+                      cat /backup/stats.json 2>/dev/null; echo; echo ---; \
+                      cat /backup/retention.json 2>/dev/null; true";
 
 pub async fn list(
     State(state): State<Arc<AppState>>,
@@ -82,16 +84,50 @@ pub async fn list(
     Ok(Json(out))
 }
 
-/// Helper output → (snapshot array, stats object). A missing or torn file reads
-/// as empty rather than failing the node.
+/// Helper output → (snapshot array with `keep` tags, stats object). A missing
+/// or torn file reads as empty rather than failing the node.
 fn parse(s: &str) -> (Value, Value) {
-    let (snaps, stats) = s.split_once("\n---").unwrap_or((s, ""));
-    let snapshots = serde_json::from_str::<Value>(snaps.trim())
-        .ok()
+    let mut parts = s.split("\n---");
+    let json = |p: Option<&str>| serde_json::from_str::<Value>(p.unwrap_or("").trim()).ok();
+    let mut snapshots = json(parts.next())
         .filter(Value::is_array)
         .unwrap_or_else(|| Value::Array(vec![]));
-    let stats = serde_json::from_str(stats.trim()).unwrap_or(Value::Null);
+    let stats = json(parts.next()).unwrap_or(Value::Null);
+    let keep = keep_reasons(&json(parts.next()).unwrap_or(Value::Null));
+    for snap in snapshots.as_array_mut().into_iter().flatten() {
+        let tags = snap["id"].as_str().and_then(|id| keep.get(id)).cloned();
+        snap["keep"] = Value::from(tags.unwrap_or_default());
+    }
     (snapshots, stats)
+}
+
+/// `restic forget --dry-run --json` → snapshot id → why it is kept.
+/// "last snapshot" → `latest`; "daily snapshot" and "oldest daily snapshot"
+/// (kept because fewer than 14 days exist yet) → `daily`.
+fn keep_reasons(retention: &Value) -> std::collections::HashMap<String, Vec<String>> {
+    let mut out = std::collections::HashMap::new();
+    let groups = retention.as_array().into_iter().flatten();
+    for r in groups.flat_map(|g| g["reasons"].as_array().into_iter().flatten()) {
+        let Some(id) = r["snapshot"]["id"].as_str() else {
+            continue;
+        };
+        let tags: &mut Vec<String> = out.entry(id.to_string()).or_default();
+        for m in r["matches"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            let t = m
+                .trim_start_matches("oldest ")
+                .trim_end_matches(" snapshot");
+            let t = if t == "last" { "latest" } else { t }.to_string();
+            if !tags.contains(&t) {
+                tags.push(t);
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -102,12 +138,27 @@ mod tests {
     #[test]
     fn parses_both_files() {
         let (s, st) = parse("[{\"short_id\":\"2f2c934f\"}]\n\n---\n{\"total_size\":136}\n");
-        assert_eq!(s, json!([{"short_id": "2f2c934f"}]));
+        assert_eq!(s, json!([{"short_id": "2f2c934f", "keep": []}]));
         assert_eq!(st["total_size"], 136);
     }
 
     #[test]
     fn a_node_that_never_backed_up_is_empty_not_an_error() {
         assert_eq!(parse("\n---\n"), (json!([]), json!(null)));
+    }
+
+    #[test]
+    fn tags_snapshots_with_why_retention_keeps_them() {
+        let retention = json!([{"reasons": [
+            {"snapshot": {"id": "aa"}, "matches": ["last snapshot", "daily snapshot", "weekly snapshot"]},
+            {"snapshot": {"id": "bb"}, "matches": ["oldest daily snapshot", "oldest monthly snapshot"]},
+        ]}]);
+        let out = format!(
+            "[{{\"id\":\"aa\"}},{{\"id\":\"bb\"}},{{\"id\":\"cc\"}}]\n---\n{{}}\n---\n{retention}"
+        );
+        let (s, _) = parse(&out);
+        assert_eq!(s[0]["keep"], json!(["latest", "daily", "weekly"]));
+        assert_eq!(s[1]["keep"], json!(["daily", "monthly"]));
+        assert_eq!(s[2]["keep"], json!([]));
     }
 }
