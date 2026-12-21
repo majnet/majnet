@@ -17,6 +17,7 @@
 
 mod alerts;
 mod authz;
+mod backups;
 mod config;
 mod converge;
 mod db;

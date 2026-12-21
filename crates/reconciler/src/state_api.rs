@@ -26,6 +26,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/restart/{project}/{class}/{app}", post(restart))
         .route("/api/secrets/{project}/{class}/{app}", get(secrets_get))
         .route("/api/metrics", get(metrics_get))
+        .route("/api/backups", get(crate::backups::list))
         .route("/api/metrics/history", get(metrics_history_get))
         .route("/api/metrics/container-history", get(container_history_get))
         .route("/api/logs/{project}/{class}/{app}", get(logs_get))

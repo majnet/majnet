@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, Outlet } from '@tanstack/react-router'
-import { Activity, ArrowUp, Boxes, Cpu, Home, Loader2, Server, Settings, TerminalSquare, X } from 'lucide-react'
+import { Activity, ArrowUp, Boxes, Cpu, DatabaseBackup, Home, Loader2, Server, Settings, TerminalSquare, X } from 'lucide-react'
 import { useControlPlane, useWhoami } from './api'
 import { TopBar } from './topbar'
 import { MajnetMark } from './components/majnet-mark'
@@ -13,6 +13,7 @@ const NAV = [
   { to: '/projects', label: 'Projects', icon: Boxes, exact: false, admin: false },
   { to: '/activity', label: 'Activity', icon: Activity, exact: false, admin: false },
   { to: '/nodes', label: 'Nodes', icon: Server, exact: false, admin: false },
+  { to: '/backups', label: 'Backups', icon: DatabaseBackup, exact: false, admin: true },
   { to: '/control-plane', label: 'Control plane', icon: Cpu, exact: false, admin: true },
   { to: '/terminal', label: 'Terminal', icon: TerminalSquare, exact: false, admin: true },
   { to: '/settings', label: 'Settings', icon: Settings, exact: false, admin: false },
