@@ -414,6 +414,8 @@ export function terminalWsUrl(params: Record<string, string | undefined>): strin
 // (written by the node, read by the reconciler — it never holds repo creds).
 export interface BackupSnapshot {
   id: string; short_id: string; time: string; hostname: string; paths: string[]; tags?: string[]
+  // Why retention keeps it: latest / daily / weekly / monthly (added by the reconciler).
+  keep?: string[]
   // restic ≥ 0.17. Absent on older snapshots.
   summary?: {
     backup_start: string; backup_end: string

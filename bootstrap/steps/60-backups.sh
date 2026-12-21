@@ -57,7 +57,12 @@ restic backup "$DUMP_DIR" /etc/majnet /var/lib/majnet-* \
   /var/lib/docker/volumes/majnet-*/_data /var/lib/docker/volumes/proj-*-ts-state/_data \
   --exclude '/var/lib/docker/volumes/*-loki-*/_data' --exclude '/var/lib/docker/volumes/*-tempo-*/_data' \
   --tag majnet --host "$(hostname)" --json | tail -n1 > "$STATUS_DIR/summary.tmp"
-restic forget --tag majnet --host "$(hostname)" --keep-daily 14 --keep-weekly 8 --keep-monthly 6 --prune
+# Group by host+tags, not restic's default host+paths: the path list changes
+# whenever an app volume comes or goes, and each old path set would otherwise
+# form its own group that retention never ages out.
+KEEP=(--tag majnet --host "$(hostname)" --group-by host,tags
+  --keep-last 1 --keep-daily 14 --keep-weekly 8 --keep-monthly 6)
+restic forget "${KEEP[@]}" --prune
 mv "$STATUS_DIR/summary.tmp" "$STATUS_DIR/last-success.json"
 # The full snapshot list + repo size, for the dashboard Backups tab. Written
 # here because only the node holds the repo credentials; the reconciler just
@@ -66,6 +71,10 @@ restic snapshots --json --tag majnet --host "$(hostname)" > "$STATUS_DIR/snapsho
 mv "$STATUS_DIR/snapshots.tmp" "$STATUS_DIR/snapshots.json"
 restic stats --json --mode raw-data > "$STATUS_DIR/stats.tmp"
 mv "$STATUS_DIR/stats.tmp" "$STATUS_DIR/stats.json"
+# Why each snapshot is kept (latest / daily / weekly / monthly): the same
+# policy as a dry run, so the dashboard labels match what restic keeps.
+restic forget "${KEEP[@]}" --dry-run --json > "$STATUS_DIR/retention.tmp"
+mv "$STATUS_DIR/retention.tmp" "$STATUS_DIR/retention.json"
 EOF
 
 install_stdin /etc/systemd/system/majnet-backup.service 0644 <<'EOF'

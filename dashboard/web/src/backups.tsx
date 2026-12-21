@@ -49,6 +49,7 @@ function NodeCard({ n }: { n: NodeBackups }) {
               <tr className="text-left text-muted-foreground">
                 <th className="py-1 pr-3 font-medium">time</th>
                 <th className="py-1 pr-3 font-medium">snapshot</th>
+                <th className="py-1 pr-3 font-medium">kept as</th>
                 <th className="py-1 pr-3 font-medium">added</th>
                 <th className="py-1 pr-3 font-medium">read</th>
                 <th className="py-1 pr-3 font-medium">files</th>
@@ -60,6 +61,13 @@ function NodeCard({ n }: { n: NodeBackups }) {
                 <tr key={s.id} className="border-t" title={s.paths.join('\n')}>
                   <td className="py-1 pr-3">{when(s.time)}</td>
                   <td className="py-1 pr-3">{s.short_id}</td>
+                  <td className="py-1 pr-3 font-sans">
+                    <span className="flex flex-wrap gap-1">
+                      {(s.keep ?? []).map((k) => (
+                        <StatusBadge key={k} tone={k === 'latest' ? 'accent' : 'muted'}>{k}</StatusBadge>
+                      ))}
+                    </span>
+                  </td>
                   <td className="py-1 pr-3">{size(s.summary?.data_added_packed ?? s.summary?.data_added)}</td>
                   <td className="py-1 pr-3">{size(s.summary?.total_bytes_processed)}</td>
                   <td className="py-1 pr-3">{s.summary?.total_files_processed ?? '—'}</td>
