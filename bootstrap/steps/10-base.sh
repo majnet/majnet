@@ -2,7 +2,7 @@
 
 apt-get update -q
 apt_ensure ca-certificates curl gnupg jq nftables wireguard-tools \
-  unattended-upgrades openssh-server sudo restic
+  unattended-upgrades openssh-server sudo restic sqlite3
 
 # Admin user with SSH keys; root login gets disabled below.
 if ! id "$ADMIN_USER" &>/dev/null; then

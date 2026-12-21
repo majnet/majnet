@@ -46,13 +46,24 @@ if docker container inspect majnet-valkey &>/dev/null; then
   docker exec majnet-valkey sh -c 'valkey-cli -a "$(cat /run/secrets/valkey-root)" --no-auth-warning --rdb /dev/stdout' > "$DUMP_DIR/valkey.rdb"
 fi
 
+# SQLite files (vaultwarden, Grafana, bot/reconciler state, …): a plain copy
+# of a file the app is writing can land torn, so take each through SQLite's
+# online backup into $DUMP_DIR/sqlite/<original path>. Restore from that copy.
+rm -rf "$DUMP_DIR/sqlite"
+roots=(/var/lib/majnet-* /var/lib/docker/volumes/majnet-*/_data)
+while IFS= read -r -d '' f; do
+  [[ "$(head -c 15 "$f")" == "SQLite format 3" ]] || continue
+  mkdir -p "$DUMP_DIR/sqlite$(dirname "$f")"
+  sqlite3 -cmd '.timeout 30000' "$f" ".backup '$DUMP_DIR/sqlite$f'"
+done < <((( ${#roots[@]} )) && find "${roots[@]}" -type f \( -name '*.db' -o -name '*.sqlite' -o -name '*.sqlite3' \) -print0)
+
 # Dumps + platform state (age keys, PKI, bot/reconciler SQLite) + app volumes
 # + per-project Tailscale state. Engine data volumes (postgres-data, …) are
 # skipped: the dumps cover them. Loki/Tempo telemetry is skipped: it is large
 # (GBs) and regenerates. Dumps stay uncompressed so restic dedups night to
 # night; restic compresses them itself.
-# ponytail: app volumes are copied live (no app quiesce) — a busy SQLite file
-# can land torn; add per-app pre-backup hooks if an app needs that.
+# ponytail: other app files are still copied live (no app quiesce) — add a
+# per-app pre-backup hook if an app keeps state outside SQLite/the DB engines.
 restic backup "$DUMP_DIR" /etc/majnet /var/lib/majnet-* \
   /var/lib/docker/volumes/majnet-*/_data /var/lib/docker/volumes/proj-*-ts-state/_data \
   --exclude '/var/lib/docker/volumes/*-loki-*/_data' --exclude '/var/lib/docker/volumes/*-tempo-*/_data' \
@@ -60,7 +71,7 @@ restic backup "$DUMP_DIR" /etc/majnet /var/lib/majnet-* \
 # Group by host+tags, not restic's default host+paths: the path list changes
 # whenever an app volume comes or goes, and each old path set would otherwise
 # form its own group that retention never ages out.
-KEEP=(--tag majnet --host "$(hostname)" --group-by host,tags
+KEEP=(--tag majnet --host "$(hostname)" --group-by "host,tags"
   --keep-last 1 --keep-daily 14 --keep-weekly 8 --keep-monthly 6)
 restic forget "${KEEP[@]}" --prune
 mv "$STATUS_DIR/summary.tmp" "$STATUS_DIR/last-success.json"
