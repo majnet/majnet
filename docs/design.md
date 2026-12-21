@@ -337,7 +337,7 @@ touches its declared paths.
 
 ## 15. Databases & Backups
 
-Engines run where their data belongs: production DBs on prod node, dev DBs on private node, local volumes. Per-project logical DBs + users; per-project Docker network attachment; no VPN listener anywhere. Break-glass: SSH over WG + `docker exec`. Nightly dumps → restic → offsite (B2 vs Hetzner Storage Box — open). Weekly restore test.
+Engines run where their data belongs: production DBs on prod node, dev DBs on private node, local volumes. Per-project logical DBs + users; per-project Docker network attachment; no VPN listener anywhere. Break-glass: SSH over WG + `docker exec`. Nightly dumps + platform state + app volumes → restic → offsite Cloudflare R2 (S3 backend, one prefix per node; decided 2026-12-20 — a few GB, inside the free tier). Weekly restore test.
 
 ## 16. Observability & Dashboard
 
@@ -400,7 +400,7 @@ Main node, Tailscale ACL. Dozzle (over node Docker APIs), Beszel (agents on all 
 
 ## 20. Open Questions
 
-1. Backup target: Backblaze B2 vs Hetzner Storage Box.
+1. ~~Backup target: Backblaze B2 vs Hetzner Storage Box.~~ Resolved 2026-12-20 — Cloudflare R2 (§15).
 2. Per-project ingress footprint if projects multiply (full Traefik vs lighter proxy).
 3. ~~Reconciler self-update via ops repo vs manual bump.~~ Resolved — ADR 0005: version pinned in the platform repo's `version.yaml`, converged by a `majnet-update` timer on the main node.
 4. Whether `people.yaml` drives Tailscale user invitations or only ACLs.
