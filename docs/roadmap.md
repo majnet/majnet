@@ -150,7 +150,7 @@ Code ✅ / live verification ⏳ (architecture: **ADR 0004** — the `majnet-set
 
 ## Open questions (design doc §20)
 
-1. Backup target: Backblaze B2 vs Hetzner Storage Box
+1. ~~Backup target: Backblaze B2 vs Hetzner Storage Box~~ Resolved — Cloudflare R2
 2. Per-project ingress footprint if projects multiply (full Traefik vs lighter proxy)
 3. Reconciler self-update via ops repo vs manual bump
 4. Whether `people.yaml` drives Tailscale user invitations or only ACLs

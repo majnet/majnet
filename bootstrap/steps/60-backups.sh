@@ -1,6 +1,8 @@
 # 60-backups — nightly DB dumps → restic → offsite (design doc §15).
 # Needs /etc/majnet/restic.env with RESTIC_REPOSITORY, RESTIC_PASSWORD and
-# any backend creds (B2_ACCOUNT_ID/…). Skipped entirely when absent.
+# any backend creds. Optional BACKUP_PING_URL: a healthchecks.io-style URL,
+# pinged on success and at <url>/fail on failure (a dead-man switch: no ping =
+# alert). Skipped entirely when the file is absent.
 
 if [[ ! -f /etc/majnet/restic.env ]]; then
   warn "no /etc/majnet/restic.env — skipping backup setup (phase-5 wiring)"
@@ -11,25 +13,42 @@ install_stdin /usr/local/bin/majnet-backup 0755 <<'EOF'
 #!/usr/bin/env bash
 # Nightly: dump every majnet DB engine present on this node, then restic.
 set -euo pipefail
+shopt -s nullglob
 source /etc/majnet/restic.env
+ping() { [[ -z "${BACKUP_PING_URL:-}" ]] || curl -fsS -m 10 --retry 3 "$BACKUP_PING_URL$1" >/dev/null || true; }
+trap 'ping /fail' ERR
+restic cat config &>/dev/null || restic init
 DUMP_DIR=/var/backups/majnet
 mkdir -p "$DUMP_DIR"
+chmod 0700 "$DUMP_DIR"
+rm -f "$DUMP_DIR"/*.gz  # pre-dedup format
 
 if docker container inspect majnet-postgres &>/dev/null; then
-  docker exec majnet-postgres pg_dumpall -U postgres | gzip > "$DUMP_DIR/postgres.sql.gz"
+  docker exec majnet-postgres pg_dumpall -U postgres > "$DUMP_DIR/postgres.sql"
 fi
 if docker container inspect majnet-mariadb &>/dev/null; then
-  docker exec majnet-mariadb sh -c 'mariadb-dump -uroot -p"$MARIADB_ROOT_PASSWORD" --all-databases' | gzip > "$DUMP_DIR/mariadb.sql.gz"
+  docker exec majnet-mariadb sh -c 'mariadb-dump -uroot -p"$MARIADB_ROOT_PASSWORD" --all-databases' > "$DUMP_DIR/mariadb.sql"
 fi
 if docker container inspect majnet-mongodb &>/dev/null; then
-  docker exec majnet-mongodb sh -c 'mongodump -u root -p "$(cat /run/secrets/mongodb-root)" --authenticationDatabase admin --archive' | gzip > "$DUMP_DIR/mongodb.archive.gz"
+  docker exec majnet-mongodb sh -c 'mongodump -u root -p "$(cat /run/secrets/mongodb-root)" --authenticationDatabase admin --archive' > "$DUMP_DIR/mongodb.archive"
 fi
 if docker container inspect majnet-valkey &>/dev/null; then
-  docker exec majnet-valkey sh -c 'valkey-cli -a "$(cat /run/secrets/valkey-root)" --no-auth-warning --rdb /dev/stdout' | gzip > "$DUMP_DIR/valkey.rdb.gz"
+  docker exec majnet-valkey sh -c 'valkey-cli -a "$(cat /run/secrets/valkey-root)" --no-auth-warning --rdb /dev/stdout' > "$DUMP_DIR/valkey.rdb"
 fi
 
-restic backup "$DUMP_DIR" --tag majnet --host "$(hostname)"
-restic forget --tag majnet --host "$(hostname)" --keep-daily 14 --keep-weekly 8 --prune
+# Dumps + platform state (age keys, PKI, bot/reconciler SQLite) + app volumes
+# + per-project Tailscale state. Engine data volumes (postgres-data, …) are
+# skipped: the dumps cover them. Loki/Tempo telemetry is skipped: it is large
+# (GBs) and regenerates. Dumps stay uncompressed so restic dedups night to
+# night; restic compresses them itself.
+# ponytail: app volumes are copied live (no app quiesce) — a busy SQLite file
+# can land torn; add per-app pre-backup hooks if an app needs that.
+restic backup "$DUMP_DIR" /etc/majnet /var/lib/majnet-* \
+  /var/lib/docker/volumes/majnet-*/_data /var/lib/docker/volumes/proj-*-ts-state/_data \
+  --exclude '/var/lib/docker/volumes/*-loki-*/_data' --exclude '/var/lib/docker/volumes/*-tempo-*/_data' \
+  --tag majnet --host "$(hostname)"
+restic forget --tag majnet --host "$(hostname)" --keep-daily 14 --keep-weekly 8 --keep-monthly 6 --prune
+ping ""
 EOF
 
 install_stdin /etc/systemd/system/majnet-backup.service 0644 <<'EOF'
