@@ -143,6 +143,9 @@ pub struct NodeMetrics {
     /// Filesystem backing Docker's data root: size and used, in bytes.
     pub disk_total: i64,
     pub disk_used: i64,
+    /// Last nightly backup, from the files `majnet-backup` leaves on the host.
+    #[serde(default)]
+    pub backup: BackupStatus,
     pub containers: i64,
     pub containers_running: i64,
     pub server_version: String,
@@ -161,6 +164,21 @@ impl NodeMetrics {
             0.0
         }
     }
+}
+
+/// What `majnet-backup` (bootstrap step 60) last left in
+/// `/var/lib/majnet-backup`. Times are unix seconds; 0 means "never" (or not
+/// measured — see [`NodeMetrics::disk_total`], from the same probe).
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
+pub struct BackupStatus {
+    pub last_success: i64,
+    pub last_failure: i64,
+    /// restic snapshot id of the last successful run.
+    pub snapshot: String,
+    /// Bytes that run added to the repository (after dedup + compression).
+    pub added: i64,
+    /// Bytes that run read from the node.
+    pub processed: i64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -202,6 +220,7 @@ pub async fn gather(state: &AppState) -> Result<Vec<NodeMetrics>> {
             disk_images: 0,
             disk_total: 0,
             disk_used: 0,
+            backup: BackupStatus::default(),
             containers: 0,
             containers_running: 0,
             server_version: String::new(),
@@ -326,6 +345,7 @@ async fn collect(
         }
         m.disk_total = h.disk_total;
         m.disk_used = h.disk_used;
+        m.backup = h.backup;
     }
     Ok(())
 }
@@ -337,6 +357,7 @@ pub struct HostProbe {
     pub mem_used: i64,
     pub disk_total: i64,
     pub disk_used: i64,
+    pub backup: BackupStatus,
 }
 
 /// Host CPU%, memory and disk, read from inside a throwaway busybox container.
@@ -422,13 +443,16 @@ async fn host_probe_inner(docker: &bollard::Docker) -> Option<HostProbe> {
         })
         .await;
     }
-    // Three `---`-separated sections: meminfo, two /proc/stat samples a second
-    // apart, then the filesystem. `df -k` (not `-h`) so the numbers parse
-    // exactly, and `/` because that overlay is backed by Docker's data-root
-    // filesystem.
+    // `---`-separated sections: meminfo, two /proc/stat samples a second
+    // apart, the filesystem, then the backup status files. `df -k` (not `-h`)
+    // so the numbers parse exactly, and `/` because that overlay is backed by
+    // Docker's data-root filesystem.
     let script = "grep -E '^MemTotal|^MemAvailable' /proc/meminfo; echo ---; \
                   grep '^cpu ' /proc/stat; sleep 1; grep '^cpu ' /proc/stat; echo ---; \
-                  df -k /";
+                  df -k /; echo ---; \
+                  stat -c %Y /backup/last-success.json 2>/dev/null; \
+                  cat /backup/last-success.json 2>/dev/null; echo; echo ---; \
+                  stat -c %Y /backup/last-failure 2>/dev/null; true";
     let helper = docker
         .create_container(
             None::<qp::CreateContainerOptions>,
@@ -440,6 +464,9 @@ async fn host_probe_inner(docker: &bollard::Docker) -> Option<HostProbe> {
                 // remove below is skipped (outer timeout cancels this future).
                 host_config: Some(bollard::models::HostConfig {
                     auto_remove: Some(true),
+                    // Docker creates the dir on a node that never ran a
+                    // backup; the probe then reads it as "never".
+                    binds: Some(vec![format!("{BACKUP_STATUS_DIR}:/backup:ro")]),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -485,8 +512,11 @@ async fn host_probe_inner(docker: &bollard::Docker) -> Option<HostProbe> {
     parse_proc(&out.ok()?)
 }
 
+/// Where `majnet-backup` leaves its status files on each node.
+const BACKUP_STATUS_DIR: &str = "/var/lib/majnet-backup";
+
 fn parse_proc(s: &str) -> Option<HostProbe> {
-    let mut sections = s.splitn(3, "---");
+    let mut sections = s.split("---");
     let mem = sections.next()?;
     let cpu = sections.next()?;
     // The `df` section is the one part that may legitimately be missing (an
@@ -528,13 +558,44 @@ fn parse_proc(s: &str) -> Option<HostProbe> {
         0.0
     };
     let (disk_total, disk_used) = parse_df(disk).unwrap_or((0, 0));
+    let backup = parse_backup(sections.next().unwrap_or(""), sections.next().unwrap_or(""));
     Some(HostProbe {
         cpu_pct,
         mem_total,
         mem_used,
         disk_total,
         disk_used,
+        backup,
     })
+}
+
+/// The probe's two backup sections → [`BackupStatus`]. `success` is the mtime
+/// of `last-success.json` followed by its content (restic's `--json` summary
+/// line); `failure` is the mtime of `last-failure`. Missing files are empty.
+fn parse_backup(success: &str, failure: &str) -> BackupStatus {
+    let mut lines = success.trim().lines();
+    let last_success = lines
+        .next()
+        .and_then(|l| l.trim().parse().ok())
+        .unwrap_or(0);
+    let summary: serde_json::Value = lines
+        .next()
+        .and_then(|l| serde_json::from_str(l).ok())
+        .unwrap_or_default();
+    let int = |k: &str| summary.get(k).and_then(serde_json::Value::as_i64);
+    BackupStatus {
+        last_success,
+        last_failure: failure.trim().parse().unwrap_or(0),
+        snapshot: summary["snapshot_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+        // `data_added_packed` (restic ≥ 0.17) is what the repo actually grew by.
+        added: int("data_added_packed")
+            .or_else(|| int("data_added"))
+            .unwrap_or(0),
+        processed: int("total_bytes_processed").unwrap_or(0),
+    }
 }
 
 /// `df -k /` output → (total_bytes, used_bytes) for the root filesystem.
@@ -586,7 +647,7 @@ fn cpu_percent(v: &serde_json::Value) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_df, parse_proc};
+    use super::{parse_backup, parse_df, parse_proc, BackupStatus};
 
     const DF: &str = "Filesystem           1K-blocks      Used Available Use% Mounted on\n\
                       overlay              152672636 149000000   1000000  99% /\n";
@@ -622,6 +683,34 @@ mod tests {
         let h = parse_proc(s).unwrap();
         assert_eq!((h.disk_total, h.disk_used), (0, 0));
         assert_eq!(h.mem_total, 1000 * 1024);
+    }
+
+    #[test]
+    fn parses_backup_status_sections() {
+        let s = format!(
+            "MemTotal:       1000 kB\nMemAvailable:    400 kB\n---\n\
+             cpu  50 0 50 100 0 0 0 0\ncpu  90 0 50 160 0 0 0 0\n---\n{DF}---\n\
+             1766200000\n{{\"message_type\":\"summary\",\"data_added\":900,\
+             \"data_added_packed\":300,\"total_bytes_processed\":5000,\
+             \"snapshot_id\":\"2f2c934fabc\"}}\n\n---\n1766100000\n"
+        );
+        let b = parse_proc(&s).unwrap().backup;
+        assert_eq!(
+            b,
+            BackupStatus {
+                last_success: 1_766_200_000,
+                last_failure: 1_766_100_000,
+                snapshot: "2f2c934fabc".into(),
+                added: 300,
+                processed: 5000,
+            }
+        );
+    }
+
+    #[test]
+    fn a_node_that_never_backed_up_reports_zeros() {
+        // Empty status dir: stat/cat print nothing, only the bare `echo`.
+        assert_eq!(parse_backup("\n", ""), BackupStatus::default());
     }
 
     #[test]

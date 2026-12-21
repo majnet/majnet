@@ -71,12 +71,17 @@ export interface ObsTraceDetail { trace_id: string; duration_ms: number; spans: 
 export interface ObsLog {
   ts_unix_nano: number; level: string; service: string; msg: string; trace_id: string
 }
+export interface BackupStatus {
+  last_success: number; last_failure: number; snapshot: string; added: number; processed: number
+}
 export interface NodeMetrics {
   name: string; role: string; reachable: boolean; error: string | null
   cpus: number; host_cpu_pct: number; mem_total: number; mem_used: number; disk_images: number
   // Filesystem backing Docker's data root. disk_total === 0 means "not
   // measured" (an older reconciler, or a probe that timed out) — never "empty".
   disk_total: number; disk_used: number
+  // Last nightly backup (unix seconds; 0 = never). Absent from an older reconciler.
+  backup?: BackupStatus
   containers: number; containers_running: number
   server_version: string; os: string; kernel: string
   apps: ContainerMetric[]
