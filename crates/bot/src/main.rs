@@ -24,6 +24,7 @@ mod ephemeral;
 mod git;
 mod github;
 mod migrate;
+mod mirror;
 mod notify;
 mod org_sync;
 mod platform_api;
@@ -242,6 +243,19 @@ async fn main() -> Result<()> {
             tick.tick().await;
             if let Err(e) = org_sync::sync_all(&sync_state).await {
                 tracing::error!(error = format!("{e:#}"), "scheduled org sync failed");
+            }
+        }
+    });
+
+    // GitHub backup: mirror every repo daily into the data dir, which the
+    // node's nightly restic run takes offsite.
+    let mirror_state = state.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(24 * 3600));
+        loop {
+            tick.tick().await;
+            if let Err(e) = mirror::mirror_all(&mirror_state).await {
+                tracing::error!(error = format!("{e:#}"), "github mirror failed");
             }
         }
     });
