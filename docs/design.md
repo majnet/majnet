@@ -337,7 +337,7 @@ touches its declared paths.
 
 ## 15. Databases & Backups
 
-Engines run where their data belongs: production DBs on prod node, dev DBs on private node, local volumes. Per-project logical DBs + users; per-project Docker network attachment; no VPN listener anywhere. Break-glass: SSH over WG + `docker exec`. Nightly dumps + platform state + app volumes → restic → offsite Cloudflare R2 (S3 backend, one prefix per node; decided 2026-12-20 — a few GB, inside the free tier). Weekly restore test.
+Engines run where their data belongs: production DBs on prod node, dev DBs on private node, local volumes. Per-project logical DBs + users; per-project Docker network attachment; no VPN listener anywhere. Break-glass: SSH over WG + `docker exec`. Nightly dumps + platform state + app volumes → restic → offsite Cloudflare R2 (S3 backend, one prefix per node; decided 2026-12-20 — a few GB, inside the free tier). Weekly restore test. GitHub itself is backed up the same way: the bot keeps a daily bare mirror (all branches + tags) of every repo the App can see under its data dir, which the nightly run takes offsite.
 
 ## 16. Observability & Dashboard
 

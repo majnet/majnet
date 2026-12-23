@@ -112,6 +112,7 @@ Code ✅ / remaining ⏳:
 - [x] Backup status: `majnet-backup` leaves restic's summary + a failure marker in `/var/lib/majnet-backup`; the host probe reads them into `NodeMetrics.backup`, shown on `/nodes` and in `majnet status`/`metrics`. Failed runs post to the Discord alert webhook from the node; the reconciler alerts a node with no successful backup for 26 h (catches a timer that never fires)
 - [x] Backups tab (`/backups`, platform-admin): every node's restic snapshots (time, id, added, read, files, duration) + repo size. `majnet-backup` writes `snapshots.json`/`stats.json` next to its status after each run; `GET /api/backups` reads them via the host-probe helper container — the reconciler still holds no repo credentials
 - [x] First weekly restore test actually performed — done by hand on prod 2026-12-22 (vaultwarden + Postgres verified against live); now automated weekly per node (`majnet-restore-test.timer`, Discord alert on failure)
+- [x] GitHub backup — bot mirrors every installation repo daily to `/var/lib/majnet-bot/mirrors/<org>/<repo>.git`; offsite with the nightly restic run
 
 ## Phase 6 — One-line auto-provisioning (Coolify-style install) 🚧
 

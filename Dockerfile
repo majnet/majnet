@@ -27,7 +27,7 @@ ARG LEGO_VERSION=4.21.0
 # curl stays in the image: it fetches the tools below AND is the bot's compose
 # healthcheck command (the reconciler waits on it — see deploy/compose.yaml).
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates age openssl curl \
+    && apt-get install -y --no-install-recommends ca-certificates age openssl curl git \
     && curl -fsSL -o /usr/local/bin/sops \
        "https://github.com/getsops/sops/releases/download/v${SOPS_VERSION}/sops-v${SOPS_VERSION}.linux.amd64" \
     && chmod +x /usr/local/bin/sops \
