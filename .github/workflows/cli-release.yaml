@@ -75,7 +75,11 @@ jobs:
 
   release:
     needs: build
-    if: startsWith(github.ref, 'refs/tags/')
+    # Publish whatever built: a missing macOS runner (GitHub capacity — the job
+    # is cancelled unacquired) must not hold back the Linux binaries. The run
+    # still goes red; re-run the failed builds later and this job uploads them
+    # into the same release (`create || true`, `upload --clobber`).
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -88,6 +92,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          # Nothing built: no release at all, rather than an empty one that
+          # `install-cli.sh` (default: latest) would pick up.
+          compgen -G 'artifacts/*' >/dev/null || { echo "no binaries built" >&2; exit 1; }
           tag="${GITHUB_REF#refs/tags/}"
           gh release create "$tag" --title "$tag" --generate-notes --verify-tag || true
           gh release upload "$tag" artifacts/* --clobber
