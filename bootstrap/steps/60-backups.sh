@@ -88,6 +88,66 @@ restic forget "${KEEP[@]}" --dry-run --json > "$STATUS_DIR/retention.tmp"
 mv "$STATUS_DIR/retention.tmp" "$STATUS_DIR/retention.json"
 EOF
 
+install_stdin /usr/local/bin/majnet-restore-test 0755 <<'EOF'
+#!/usr/bin/env bash
+# Weekly: prove the latest snapshot restores — repo integrity, every SQLite
+# copy, and the Postgres dump loaded into a throwaway container
+# (docs/runbooks/restore-test.md is the same by hand). Failures alert.
+set -euo pipefail
+shopt -s nullglob globstar
+source /etc/majnet/restic.env
+T=/var/tmp/majnet-restore-test
+PG=majnet-restore-test-pg
+fail() {
+  echo "restore test FAILED: $1" >&2
+  if [[ -n "${BACKUP_DISCORD_WEBHOOK:-}" ]]; then
+    curl -fsS -m 10 --retry 3 -H 'Content-Type: application/json' \
+      -d "{\"content\":\"🔴 Restore test failed on **$(hostname)**: $1 — \`journalctl -u majnet-restore-test\`\"}" \
+      "$BACKUP_DISCORD_WEBHOOK" >/dev/null || true
+  fi
+  exit 1
+}
+cleanup() { docker rm -f "$PG" &>/dev/null || true; rm -rf "$T"; }
+trap 'fail "step failed at line $LINENO"' ERR
+trap cleanup EXIT
+cleanup
+
+restic check
+restic restore latest --tag majnet --host "$(hostname)" --target "$T" --include /var/backups/majnet
+D=$T/var/backups/majnet
+[[ -d $D ]] || fail "latest snapshot holds no dumps"
+
+n=0
+for db in "$D"/sqlite/**; do
+  [[ -f $db ]] || continue
+  [[ "$(sqlite3 "$db" 'pragma integrity_check')" == ok ]] || fail "SQLite copy ${db#"$D/sqlite"} is corrupt"
+  n=$((n + 1))
+done
+echo "SQLite copies ok: $n"
+
+if [[ -f $D/postgres.sql ]]; then
+  docker run -d --name "$PG" --network none -e POSTGRES_HOST_AUTH_METHOD=trust \
+    "$(docker inspect -f '{{.Config.Image}}' majnet-postgres)" >/dev/null
+  # Wait past initdb's temporary server, which also answers pg_isready.
+  for _ in $(seq 90); do
+    grep -q 'init process complete' <(docker logs "$PG" 2>&1) \
+      && docker exec "$PG" pg_isready -U postgres -q && break
+    sleep 2
+  done
+  # The only expected error: the fresh container already has the postgres role.
+  errs=$(docker exec -i "$PG" psql -q -U postgres < "$D/postgres.sql" 2>&1 \
+    | grep ERROR | grep -cv 'role "postgres" already exists' || true)
+  [[ $errs == 0 ]] || fail "Postgres dump loaded with $errs errors"
+  q="select string_agg(datname, ' ' order by datname) from pg_database where not datistemplate"
+  [[ "$(docker exec "$PG" psql -U postgres -Atc "$q")" == "$(docker exec majnet-postgres psql -U postgres -Atc "$q")" ]] \
+    || fail "restored Postgres databases differ from live"
+  echo "Postgres dump ok"
+fi
+# ponytail: mariadb/mongodb/valkey dumps are not load-tested (no node runs
+# them yet) — add a block like Postgres's when one does.
+echo "restore test ok"
+EOF
+
 install_stdin /etc/systemd/system/majnet-backup.service 0644 <<'EOF'
 [Unit]
 Description=MajNet nightly backup (dumps + restic)
@@ -107,6 +167,25 @@ Persistent=true
 WantedBy=timers.target
 EOF
 
+install_stdin /etc/systemd/system/majnet-restore-test.service 0644 <<'EOF'
+[Unit]
+Description=MajNet weekly restore test
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/majnet-restore-test
+EOF
+
+install_stdin /etc/systemd/system/majnet-restore-test.timer 0644 <<'EOF'
+[Unit]
+Description=MajNet weekly restore test
+[Timer]
+OnCalendar=Sun *-*-* 05:00:00
+RandomizedDelaySec=30m
+Persistent=true
+[Install]
+WantedBy=timers.target
+EOF
+
 systemctl daemon-reload
-systemctl enable --now majnet-backup.timer
+systemctl enable --now majnet-backup.timer majnet-restore-test.timer
 reset_changed
